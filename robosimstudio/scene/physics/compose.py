@@ -146,6 +146,28 @@ class PhysicsProgram:
                 return solver
         return None
 
+    @property
+    def steel_solver(self) -> Any | None:
+        """The Steel solver, bare or inside the coupler. ``None`` when there is none.
+
+        What a scene with no MuJoCo island asks before it gives up on a contact probe or on parking: Steel has
+        both, read and written differently (:class:`~robosimstudio.core.probes.steel_contact.SteelContactProbe`,
+        :class:`~robosimstudio.scene.parking.SteelGravcompParking`), and a caller that took ``mujoco_solver is
+        None`` to mean "this scene has neither" would skip them without saying so.
+        """
+        for solver in self._island_solvers().values():
+            if isinstance(solver, newton.solvers.SolverSteel):
+                return solver
+        return None
+
+    def _island_solvers(self) -> dict[str, Any]:
+        """Each island's own solver, where the program can name it: every island of a bare or a shipped coupled
+        program, and none of a coupler kind a task registered that offers no ``solver(name)`` accessor."""
+        if not self.coupled:
+            return {self.islands[0].name: self.solver} if self.islands else {}
+        lookup = getattr(self.solver, "solver", None)
+        return {island.name: lookup(island.name) for island in self.islands} if callable(lookup) else {}
+
     # --------------------------------------------------------------- control
     @property
     def hosts(self) -> dict[str, Any]:
@@ -930,6 +952,45 @@ def compose(
         worlds=worlds,
     )
     hooks.program = program
+    _observe_steel_contacts(program)
     if verbose:
         print(program.summary())
     return program
+
+
+def _observe_steel_contacts(program: PhysicsProgram) -> None:
+    """Hand each Steel island that asked for contact forces the buffer to report them against.
+
+    Here, where the program is whole and nothing has stepped: Steel writes its contact forces into storage
+    sized by the contact buffer and passed to every ``step``, and a graph captured before that storage exists
+    replays steps that never write it.
+
+    An island that cannot be handed the scene's main contact buffer -- a coupled arrangement's islands step on
+    contacts of the coupler's own, which this readout is not sized by -- goes without, and the program says so
+    in :attr:`PhysicsProgram.warnings`: the ``steel`` alias asks for contact forces by default, and a default
+    must not refuse a scene.
+
+    Raises:
+        CompositionError: When the arrangement itself stated ``contact_forces=True`` for such an island.
+    """
+    solvers = program._island_solvers()
+    for island in program.islands:
+        solver = solvers.get(island.name)
+        if not getattr(solver, "wants_contact_forces", False):
+            continue
+        if not program.coupled and program.contacts is not None:
+            solver.observe_contacts(program.contacts)
+            continue
+        why = (
+            "this arrangement couples several islands, each stepped on the coupler's own contacts"
+            if program.coupled
+            else "this arrangement composed no main collision pipeline"
+        )
+        message = (
+            f"island {island.name!r} is on Steel, whose contact forces are read per row of the scene's main "
+            f"contact buffer; {why}"
+        )
+        if island.backend.get("contact_forces"):
+            raise CompositionError(f"{message}. Stage Steel as the only island, or leave contact_forces off.")
+        solver.wants_contact_forces = False
+        program.warnings.append(f"{message}, so it reports none and the scene has no contact probe.")

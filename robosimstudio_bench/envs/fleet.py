@@ -51,7 +51,13 @@ from robosimstudio.core.worlds import WorldMap
 from robosimstudio.scene.compiler import CannotReplicate, compile_scene
 from robosimstudio.scene.entity import Entity
 from robosimstudio.scene.ik_model import build_ik_rig, plan_ik_model
-from robosimstudio.scene.parking import GravcompParking, parked_objects, restrict_contacts, scene_park_poses
+from robosimstudio.scene.parking import (
+    GravcompParking,
+    SteelGravcompParking,
+    parked_objects,
+    restrict_contacts,
+    scene_park_poses,
+)
 from robosimstudio.scene.state import WorldState
 from robosimstudio.solvers.control.batched import GripperBank, SegmentDriver
 from robosimstudio.specs import Episode, TaskSpec
@@ -420,7 +426,7 @@ class FleetEnv:
         twelve tables (:meth:`handles_for`)."""
         self._park_poses = scene_park_poses(self.scene)
         """Where each object goes when a world parks it; see :func:`~robosimstudio.specs.park_poses`."""
-        self._parking: GravcompParking | None = None
+        self._parking: GravcompParking | SteelGravcompParking | None = None
         """The per-world gravity-compensation table, built on the first park."""
         self._parked: list[tuple[str, ...]] = [()] * self.num_worlds
         """Per world, the objects it parks, in build order."""
@@ -1202,9 +1208,14 @@ class FleetEnv:
             self._doc_regions[name] = table
         return table
 
-    def _make_parking(self) -> GravcompParking:
+    def _make_parking(self) -> GravcompParking | SteelGravcompParking:
         if self._parking is None:
             solver = self.scene.program.mujoco_solver if self.scene.program is not None else None
+            steel = self.scene.program.steel_solver if self.scene.program is not None and solver is None else None
+            if steel is not None:
+                # Raises NotImplementedError, naming it, when this Steel solver applies no gravity compensation.
+                self._parking = SteelGravcompParking(steel, self.model, self.worlds)
+                return self._parking
             if solver is None:
                 raise CannotReplicate(
                     f"{self.task.full_name} runs an episode with an active set, but its physics has no MuJoCo "
@@ -1312,6 +1323,17 @@ class FleetEnv:
         from robosimstudio.core.probes.contact import FleetContactProbe
 
         solver = self.scene.program.mujoco_solver if self.scene.program is not None else None
+        steel = self.scene.program.steel_solver if self.scene.program is not None and solver is None else None
+        if steel is not None and self.worlds is not None:
+            # Steel's own contact forces, behind the same per-world views. Said, not skipped, when the island was
+            # staged without them.
+            from robosimstudio.core.probes.steel_contact import SteelFleetContactProbe
+
+            try:
+                return SteelFleetContactProbe(steel, self.model, self.pipeline, worlds=self.worlds)
+            except NotImplementedError as exc:
+                print(f"[fleet] no contact probe: {exc} Contact conditions will read False.")
+                return None
         if solver is None or self.worlds is None:
             return None
         try:
