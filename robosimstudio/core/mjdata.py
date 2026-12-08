@@ -89,9 +89,40 @@ def host_side(solver: Any) -> bool:
     return bool(getattr(solver, "use_mujoco_cpu", False))
 
 
-_BLOCK_HOOKS = ("_apply_mjc_control", "_update_mjc_data", "_update_newton_state", "update_data_interval", "_step")
-"""The parts of Newton 1.7's ``SolverMuJoCo.step`` that :func:`step_block` runs once a control period instead of once
-a substep. Private, so asked for by name: a Newton that moved them loses the block step and keeps the substep loop."""
+_BLOCK_HOOKS = ("_apply_mjc_control", "_update_mjc_data", "_update_newton_state", "_step")
+"""The parts of ``SolverMuJoCo.step`` (Newton 1.7 and 1.8) that :func:`step_block` runs once a control period instead
+of once a substep. Private, so asked for by name: a Newton that moved them loses the block step and keeps the substep
+loop. The sync interval is asked for separately (:func:`_data_interval`), because 1.8 moved it."""
+
+
+def _data_interval(solver: Any) -> int | None:
+    """Steps between the solver's syncs of MuJoCo's data from the input state, or ``None`` if it keeps none.
+
+    Newton 1.8 holds it in ``_update_data_interval`` and made the public ``update_data_interval`` a property that
+    warns on every read; Newton 1.7 held it as the plain attribute. Read from the instance either way, so asking
+    never trips the 1.8 deprecation warning.
+    """
+    held = getattr(solver, "__dict__", {})
+    value = held.get("_update_data_interval", held.get("update_data_interval"))
+    return None if value is None else int(value)
+
+
+def _welds_a_kinematic_root(solver: Any) -> bool:
+    """Whether the C model is holding a kinematic root with a weld right now (Newton 1.8).
+
+    Newton 1.8 holds a kinematic root with a weld equality in place of 1.7's large armature, and re-centres the
+    weld on the root's pose before *each* ``mj_step``. One call for a whole period would re-centre it once, so
+    a root that moves within the period would be pulled back to where the period began. Such a period keeps
+    Newton's own substep loop. Unreadable tables answer ``True``, for the same reason.
+    """
+    if not hasattr(solver, "_update_kinematic_weld_references"):
+        return False  # Newton 1.7: no weld
+    if getattr(solver, "_kinematic_weld_eq", None) is None:
+        return False
+    welds, data = getattr(solver, "_kinematic_weld_eq_np", None), getattr(solver, "mj_data", None)
+    if welds is None or data is None:
+        return True
+    return bool(np.any(np.asarray(data.eq_active)[np.asarray(welds)]))
 
 
 def _stepped(solver: Any) -> Any:
@@ -112,7 +143,11 @@ def _stepped(solver: Any) -> Any:
 def can_step_block(solver: Any) -> bool:
     """Whether :func:`step_block` can drive ``solver``: MuJoCo's C library, with the hooks it needs."""
     stepped = _stepped(solver)
-    return stepped is not None and host_side(stepped) and all(hasattr(stepped, name) for name in _BLOCK_HOOKS)
+    if stepped is None or not host_side(stepped):
+        return False
+    if not all(hasattr(stepped, name) for name in _BLOCK_HOOKS) or _data_interval(stepped) is None:
+        return False
+    return not _welds_a_kinematic_root(stepped)
 
 
 def step_block(solver: Any, state: Any, control: Any, dt: float, substeps: int) -> None:
@@ -149,7 +184,7 @@ def step_block(solver: Any, state: Any, control: Any, dt: float, substeps: int) 
     solver._apply_mjc_control(model, state, control, solver.mj_data)
     # Newton syncs the state in on each step that is a multiple of the interval;
     # the period syncs once, at its start, if any of its substeps is one.
-    interval = int(solver.update_data_interval)
+    interval = _data_interval(solver)
     if interval > 0 and (-solver._step) % interval < int(substeps):
         solver._update_mjc_data(solver.mj_data, model, state)
     solver.mj_model.opt.timestep = dt

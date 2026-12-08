@@ -27,6 +27,7 @@ __all__ = [
     "CPU",
     "GENERIC",
     "MUJOCO_500HZ",
+    "STEEL_500HZ",
     "ArrangementSpec",
     "BackendSpec",
     "CollisionSpec",
@@ -423,6 +424,36 @@ belongs on :data:`GENERIC`'s VBD island. A sponge joins it on its own engine::
     physics=MUJOCO_500HZ.with_backend("soft", backend("superdex", substeps=2))
 
 Without a GPU, :data:`CPU` is this with cloth and rope on SuperDex as well.
+"""
+
+
+STEEL_500HZ = ArrangementSpec(
+    control_hz=50.0,
+    substeps=10,
+    backends=(("*", backend("steel")),),
+    collision=CollisionSpec(rigid_gap=2.0e-3),
+)
+"""The arm and every free rigid body in one Steel island, at :data:`MUJOCO_500HZ`'s rates.
+
+**Experimental, and unmeasured here.** Steel is ``newton.solvers.SolverSteel``, experimental in Newton 1.8; this
+arrangement composes and has not been run on a scene of this library's. Stage it to compare against
+:data:`MUJOCO_500HZ`, which stays what a rigid scene should use until that comparison exists.
+
+It is the same model and the same rates on a different solver, and **not the same physics**:
+
+* Contacts are hard constraints from Newton's collision pipeline. ``contact_ke`` / ``contact_kd`` do not apply and
+  are not stated; how far a grasped object sinks into the fingers is no longer theirs to set.
+* Friction is a Coulomb disk held by friction anchors. There is no ``impratio`` and no ``cone``.
+* Joint limits and joint friction are rows Steel adds only when asked; the ``steel`` backend asks for both.
+* Gravity compensation is a body force the backend adds (:mod:`robosimstudio.engines.newton.steel`).
+* The contact probe reads Steel's own contact forces
+  (:class:`robosimstudio.core.probes.steel_contact.SteelContactProbe`), which the ``steel`` backend reports
+  unless staged with ``contact_forces=False``.
+* Parking writes the backend's gravity-compensation table
+  (:class:`robosimstudio.scene.parking.SteelGravcompParking`).
+
+The collision pipeline is the one :data:`MUJOCO_500HZ` gets when it is staged with ``use_mujoco_contacts=False``:
+same contact gap, same broad phase, so the two solvers are handed the same contacts.
 """
 
 

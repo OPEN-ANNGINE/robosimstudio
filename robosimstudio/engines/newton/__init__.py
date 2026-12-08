@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The Newton solvers as a bundle: ``mujoco``, ``vbd``, ``xpbd``, ``featherstone``, ``kinematic`` and ``mpm``.
+"""The Newton solvers as a bundle: ``mujoco``, ``steel``, ``vbd``, ``xpbd``, ``featherstone``, ``kinematic`` and ``mpm``.
 
-Importing this registers the six aliases and nothing else -- every ``cls`` is a
+Importing this registers the seven aliases and nothing else -- every ``cls`` is a
 dotted path, so resolving an alias imports no solver, exactly as the two foreign
 bundles beside this one work. Four are Newton's own; ``kinematic`` is ours, a
 body that follows its joint targets exactly, and it integrates Newton's state on
 the device like the rest, which is why it is here and not under a host engine;
 ``mpm`` is Newton's implicit MPM behind a constructor that takes flat kwargs
 (:mod:`robosimstudio.engines.newton.mpm`), for granular, liquid and plastic
-materials as particles.
+materials as particles; ``steel`` is Newton's Steel solver with the gravity
+compensation and contact-force readout MuJoCo kept in its own data
+(:mod:`robosimstudio.engines.newton.steel`).
 
 Now every alias arrives the same way: a miss scans ``robosimstudio.engines``,
 and this bundle is found as ``superdex`` and ``genesis`` are. An arm-only scene
@@ -28,7 +30,18 @@ from __future__ import annotations
 from robosimstudio.specs.params import RECAPTURE
 from robosimstudio.specs.physics import ParamRule, register_backend, rule
 
-__all__ = ["FEATHERSTONE", "KINEMATIC", "MPM", "MPM_SCHEMA", "MUJOCO", "MUJOCO_SCHEMA", "VBD", "VBD_SCHEMA", "XPBD"]
+__all__ = [
+    "FEATHERSTONE",
+    "KINEMATIC",
+    "MPM",
+    "MPM_SCHEMA",
+    "MUJOCO",
+    "MUJOCO_SCHEMA",
+    "STEEL",
+    "VBD",
+    "VBD_SCHEMA",
+    "XPBD",
+]
 
 MUJOCO_SCHEMA: dict[str, ParamRule] = {
     "nconmax": rule(group="buffers", doc="Contact ceiling, sized for the busiest frame."),
@@ -179,6 +192,33 @@ MUJOCO = register_backend(
     cpu_params={"use_mujoco_cpu": True, "use_mujoco_contacts": True},
     cpu_max_worlds=1,
     cpu_note="MuJoCo's C library, one world",
+)
+STEEL = register_backend(
+    "steel",
+    cls="robosimstudio.engines.newton.steel.SteelSolver",
+    supports=("bodies", "joints", "shapes"),
+    summary="Steel (experimental in Newton 1.8): articulated rigid bodies, hard contacts, projected Gauss-Seidel.",
+    # Not ``native_contacts``: Steel solves the contacts Newton's collision pipeline finds, so the composer
+    # builds the island one. Starting values, none of them measured on a scene of ours yet. Limits and joint
+    # friction are on because MuJoCo enforces both without being asked and Steel enforces neither by default;
+    # the activation gap keeps a limit row out of the solve until its joint is within 0.1 rad (or m) of it.
+    # The two capacities are rows per world: Steel's own defaults (32 and 512 in Newton 1.8.0) are sized for
+    # a legged robot on a plane, and a row past either is dropped, flagged in ``constraint_overflow``.
+    # ``contact_forces`` is what the contact probe reads; MuJoCo keeps its own without being asked, so the
+    # alias asks (one kernel over the contact buffer per substep).
+    defaults={
+        "contact_forces": True,
+        "enable_joint_limits": True,
+        "joint_limit_activation_gap": 0.1,
+        "enable_joint_friction": True,
+        "articulation_constraint_max": 256,
+        "free_body_constraint_max": 512,
+    },
+    # On a CPU Steel's core solve runs and its joint-friction rows raise NotImplementedError (Newton 1.8.0), so a
+    # CPU build leaves them out and the platform line says so.
+    devices=("cuda", "cpu"),
+    cpu_params={"enable_joint_friction": False},
+    cpu_note="Warp kernels, world-serial; joint friction (frictionloss) is not enforced there",
 )
 VBD = register_backend(
     "vbd",

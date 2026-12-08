@@ -49,7 +49,14 @@ import numpy as np
 from robosimstudio.core import mjdata
 from robosimstudio.specs import park_lattice, park_poses
 
-__all__ = ["GravcompParking", "active_objects", "parked_objects", "restrict_contacts", "scene_park_poses"]
+__all__ = [
+    "GravcompParking",
+    "SteelGravcompParking",
+    "active_objects",
+    "parked_objects",
+    "restrict_contacts",
+    "scene_park_poses",
+]
 
 
 def active_objects(scene: Any, active: Iterable[str] | None) -> frozenset[str] | None:
@@ -210,6 +217,83 @@ class GravcompParking:
         if self._attribute is None:
             return None
         return float(self._attribute.numpy()[self._newton_body(body, world)])
+
+
+class SteelGravcompParking:
+    """Per-world gravity compensation on parked bodies, for a scene stepped by Steel.
+
+    The same table and the same interface as :class:`GravcompParking`, written to the one place Steel's backend
+    reads: :attr:`robosimstudio.engines.newton.steel.SteelSolver.gravcomp`, a share of its weight per body of the
+    replicated model, applied as a body force every step. That array *is* the model's ``mujoco:gravcomp``
+    attribute where the model has one, so there are not two copies to keep in step and nothing a notify
+    regenerates; a write takes effect on the next step, captured graph or not.
+
+    Untested against a stepped scene: that a parked body holds still under Steel -- the 0.000 mm of drift the
+    MuJoCo path measured -- has not been run.
+
+    Args:
+        solver: The :class:`~robosimstudio.engines.newton.steel.SteelSolver` stepping the scene.
+        model: The model it steps -- the replicated one for a fleet.
+        worlds: The stride map for a replicated model, or ``None`` for one world.
+
+    Raises:
+        NotImplementedError: When the solver holds no gravity-compensation table: a bare
+            ``newton.solvers.SolverSteel``, or the backend staged with ``gravcomp=False``.
+    """
+
+    def __init__(self, solver: Any, model: Any, worlds: Any = None) -> None:
+        table = getattr(solver, "gravcomp", None)
+        if table is None:
+            raise NotImplementedError(
+                "parking holds a body up with gravity compensation, and this scene's Steel solver applies none: "
+                "newton.solvers.SolverSteel has no gravity-compensation row, and the body force that stands in "
+                'for it is robosimstudio.engines.newton.steel.SteelSolver\'s (backend("steel"), gravcomp left on)'
+            )
+        self.solver = solver
+        self.model = model
+        self.worlds = worlds
+        self.num_worlds = int(worlds.num_worlds) if worlds is not None else 1
+        self._table = table
+        self._base = np.asarray(table.numpy(), dtype=np.float32).copy()
+        self._parked: dict[int, set[int]] = {}
+
+    def _newton_body(self, body: int, world: int) -> int:
+        return int(self.worlds.body(int(body), int(world))) if self.worlds is not None else int(body)
+
+    def set(self, world: int, bodies: Iterable[int]) -> None:
+        """Record the template bodies ``world`` parks, replacing its previous set."""
+        self._parked[int(world)] = {int(b) for b in bodies}
+
+    def add(self, world: int, body: int) -> None:
+        self._parked.setdefault(int(world), set()).add(int(body))
+
+    def discard(self, world: int, body: int) -> None:
+        self._parked.get(int(world), set()).discard(int(body))
+
+    def clear(self) -> None:
+        self._parked.clear()
+
+    def parked(self, world: int) -> frozenset[int]:
+        return frozenset(self._parked.get(int(world), ()))
+
+    def apply(self) -> None:
+        """Write the table: authored values everywhere, 1.0 on every parked row."""
+        flat = self._base.copy()
+        for world, bodies in self._parked.items():
+            for body in bodies:
+                flat[self._newton_body(body, world)] = 1.0
+        self._table.assign(flat)
+
+    def row(self, world: int, body: int) -> float:
+        """What the solver holds for one template body in one world, read back from the device."""
+        return float(self._table.numpy()[self._newton_body(body, world)])
+
+    def attribute_row(self, world: int, body: int) -> float | None:
+        """The Newton-side ``mujoco:gravcomp`` value, or ``None`` when the model has no such attribute."""
+        attribute = getattr(getattr(self.model, "mujoco", None), "gravcomp", None)
+        if attribute is None:
+            return None
+        return float(attribute.numpy()[self._newton_body(body, world)])
 
 
 def restrict_contacts(contacts: Any, drop_shapes: Iterable[int]) -> Any:

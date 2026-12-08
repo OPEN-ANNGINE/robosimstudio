@@ -117,6 +117,7 @@ _EXPORTS: dict[str, str] = {
     # Saying how it is simulated.
     "GENERIC": "robosimstudio.specs",
     "MUJOCO_500HZ": "robosimstudio.specs",
+    "STEEL_500HZ": "robosimstudio.specs",
     "CPU": "robosimstudio.specs",
     "ArrangementSpec": "robosimstudio.specs",
     "CollisionSpec": "robosimstudio.specs",

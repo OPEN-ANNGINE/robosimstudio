@@ -33,7 +33,8 @@ dependencies = [
     # [sim] carries mujoco and mujoco-warp, which the default rigid solver needs
     # at runtime; newton imports them lazily, so a bare "newton" resolves and
     # then cannot step an arm.
-    "newton[sim]>=1.7,<1.8",
+    # 1.8 is the first release that ships newton.solvers.SolverSteel.
+    "newton[sim]>=1.8,<1.9",
     "numpy",
     # ModelBuilder.approximate_meshes(method="convex_hull") imports scipy.spatial
     # at call time, and every scene with a hand in it calls it.
@@ -80,7 +81,7 @@ cpu = ["robosimstudio[superdex]"]
 #   uv export --frozen --extra genesis --extra dev --no-group rtx --no-emit-project --no-hashes > /tmp/greq.txt
 #   uv venv --python 3.12 /tmp/gvenv && uv pip install --python /tmp/gvenv/bin/python -r /tmp/greq.txt
 #   PYTHONPATH=$PWD CUDA_VISIBLE_DEVICES=0 QD_VISIBLE_DEVICE=0 /tmp/gvenv/bin/python -m unittest tests.test_genesis
-# genesis-world 1.3.3 resolves beside newton 1.7 and mujoco 3.15 in this lock.
+# genesis-world 1.3.3 resolves beside newton 1.8 and mujoco 3.17 in this lock.
 genesis = [
     "genesis-world==1.3.*",
     "torch",
@@ -215,7 +216,13 @@ override-dependencies = [
     "robosuite; sys_platform == 'never'",
     "gym; sys_platform == 'never'",
     "bddl; sys_platform == 'never'",
-    "mujoco~=3.15.0",
+    "mujoco~=3.17.0",
+    # Newton 1.8's [importers] extra (the `usd` extra here) declares coacd>=1.0.14.
+    # The pin above stays at 1.0.11 because the fingertips' convex pieces, and with
+    # them the contact shapes, must not change with a Newton bump. The YAM is built
+    # from MJCF, not through that importer; Newton's USD importer against coacd
+    # 1.0.11 is an untested combination.
+    "coacd==1.0.11",
 ]
 
 # Skill registries a graph's subgraphs may name, in gap's own convention: a

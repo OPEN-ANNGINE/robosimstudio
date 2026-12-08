@@ -34,7 +34,13 @@ from robosimstudio.core.render.base import RendererBase, warms_up
 from robosimstudio.core.render.look import look_for
 from robosimstudio.core.render.spec import RenderSpec
 from robosimstudio.machine import Platform, platform_of
-from robosimstudio.scene.parking import GravcompParking, parked_objects, restrict_contacts, scene_park_poses
+from robosimstudio.scene.parking import (
+    GravcompParking,
+    SteelGravcompParking,
+    parked_objects,
+    restrict_contacts,
+    scene_park_poses,
+)
 from robosimstudio.scene.ref import Ref
 from robosimstudio.scene.state import WorldState
 from robosimstudio.solvers import make_action_spaces
@@ -114,7 +120,7 @@ class Sim(EnvBase):
         episode: a loop calling ``run`` a hundred times should say it once, and
         :meth:`reset` clears it with the finite flags it reports."""
         self.settled_body_q = np.zeros((self.model.body_count, 7))
-        self._parking: GravcompParking | None = None
+        self._parking: GravcompParking | SteelGravcompParking | None = None
         """The per-body gravity-compensation table, built on the first park."""
         self._parked: tuple[str, ...] = ()
         """Objects the current episode parks, in build order. See :attr:`parked`."""
@@ -288,7 +294,22 @@ class Sim(EnvBase):
         geom table to map through, and a caller may legitimately not need
         contacts -- so this returns ``None`` rather than raising, and the
         predicates that need it fail closed.
+
+        A scene stepped by Steel reads Steel's own contact forces
+        (:class:`~robosimstudio.core.probes.steel_contact.SteelContactProbe`). One staged with
+        ``contact_forces=False`` has none to read, and says so here whether or not the build is verbose.
         """
+        program = self.scene.program
+        if program is not None and program.steel_solver is not None and program.mujoco_solver is None:
+            from robosimstudio.core.probes.steel_contact import SteelContactProbe
+
+            try:
+                return SteelContactProbe(
+                    program.steel_solver, self.model, self.scene.pipeline, world=self.scene.handles.world
+                )
+            except NotImplementedError as exc:
+                print(f"[sim] no contact probe: {exc} Contact predicates will read False.")
+                return None
         try:
             from robosimstudio.core.probes import ContactProbe
 
@@ -1194,9 +1215,14 @@ class Sim(EnvBase):
         parking.set(0, [int(self.scene.objects[name].body) for name in names])
         parking.apply()
 
-    def _make_parking(self) -> GravcompParking:
+    def _make_parking(self) -> GravcompParking | SteelGravcompParking:
         if self._parking is None:
             solver = self.scene.program.mujoco_solver if self.scene.program is not None else None
+            steel = self.scene.program.steel_solver if self.scene.program is not None and solver is None else None
+            if steel is not None:
+                # Raises NotImplementedError, naming it, when this Steel solver applies no gravity compensation.
+                self._parking = SteelGravcompParking(steel, self.model, self.scene.worlds)
+                return self._parking
             if solver is None:
                 raise RuntimeError(
                     f"scene {self.request.full_name!r} runs an episode with an active set, but its physics has no "
